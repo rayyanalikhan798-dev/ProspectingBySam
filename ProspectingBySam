@@ -1,0 +1,246 @@
+local function ExecuteMainScript()
+    local Players           = game:GetService("Players")
+    local ReplicatedStorage = game:GetService("ReplicatedStorage")
+    local HttpService       = game:GetService("HttpService")
+    local CoreGui           = game:GetService("CoreGui")
+    local TweenService      = game:GetService("TweenService")
+    local lp = Players.LocalPlayer
+    
+    local function getRoot()
+        local char = lp.Character
+        return char and char:FindFirstChild("HumanoidRootPart")
+    end
+
+    -- // FIXED TP BYPASS //
+    local function SmartTP(targetCFrame)
+        local root = getRoot()
+        if not root then return end
+        
+        local startPos = root.Position
+        local endPos = targetCFrame.Position
+        local dist = (endPos - startPos).Magnitude
+        
+        if dist > 5 then
+            -- Break TP into small hops to dodge anti-tp
+            local steps = math.floor(dist / 20) 
+            for i = 1, steps do
+                if not root then break end
+                root.CFrame = CFrame.new(startPos:Lerp(endPos, i/steps))
+                root.AssemblyLinearVelocity = Vector3.new(0,0,0)
+                task.wait(0.05)
+            end
+        end
+        root.CFrame = targetCFrame
+        root.AssemblyLinearVelocity = Vector3.new(0,0,0)
+    end
+
+    local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+    local ShopSellAll = Remotes:WaitForChild("Shop"):WaitForChild("SellAll")
+
+    local State = {
+        AUTO_MINE   = false,
+        TURBO_SHAKE = true,
+        SHAKE_AMT   = 10,
+        DIRT_POS    = nil,
+        WATER_POS    = nil,
+        IS_WASHING   = false,
+        CURRENT_ZONE = nil
+    }
+
+    local dbg = {
+        cyclesCompleted = 0,
+        lastLog         = "Waiting..."
+    }
+
+    local debugLabel
+    local function SetLog(msg)
+        dbg.lastLog = msg
+        if debugLabel then
+            debugLabel.Text = string.format("Cycles: %d\nStatus: %s", dbg.cyclesCompleted, dbg.lastLog)
+        end
+    end
+
+    local function getPanTool()
+        local char = lp.Character
+        local function checkFolder(folder)
+            if not folder then return nil end
+            for _, obj in ipairs(folder:GetChildren()) do
+                if obj:IsA("Tool") and obj:FindFirstChild("Scripts") then
+                    if obj.Scripts:FindFirstChild("Collect") and obj.Scripts:FindFirstChild("Pan") then
+                        return obj
+                    end
+                end
+            end
+            return nil
+        end
+        return checkFolder(char) or checkFolder(lp.Backpack)
+    end
+
+    local function getPanFillData()
+        for _, gui in ipairs(lp.PlayerGui:GetChildren()) do
+            for _, desc in ipairs(gui:GetDescendants()) do
+                if desc:IsA("TextLabel") then
+                    local c, m = string.match(desc.Text, "^%s*([%d%.]+)%s*/%s*([%d%.]+)%s*$")
+                    if c and m then
+                        local p = desc.Parent
+                        if p then
+                            for _, sib in ipairs(p:GetChildren()) do
+                                if sib:IsA("TextLabel") and (string.find(sib.Text, "Pan Fill") or string.find(sib.Text, "Quality")) then
+                                    return tonumber(c), tonumber(m)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return nil, nil
+    end
+
+    task.spawn(function()
+        local fallbackCounter = 0
+        local isCollecting = false
+        local isPanning = false
+        
+        while true do
+            task.wait(0.2)
+            if State.AUTO_MINE then
+                if State.DIRT_POS and State.WATER_POS then
+                    local pan = getPanTool()
+                    local root = getRoot()
+                    local char = lp.Character
+                    
+                    if pan and char and root then
+                        if pan.Parent ~= char then
+                            ReplicatedStorage.Remotes.CustomBackpack.EquipRemote:FireServer(pan)
+                            task.wait(0.5)
+                        end
+                        
+                        local scripts = pan:FindFirstChild("Scripts")
+                        if scripts then
+                            local collectRemote = scripts:FindFirstChild("Collect")
+                            local panRemote     = scripts:FindFirstChild("Pan")
+                            local shakeRemote   = scripts:FindFirstChild("Shake")
+                            
+                            local curFill, maxFill = getPanFillData()
+                            if curFill and maxFill then
+                                fallbackCounter = 0
+                                State.IS_WASHING = (curFill >= maxFill) or (State.IS_WASHING and curFill > 0)
+                                SetLog(string.format("Fill: %.1f/%.1f | %s", curFill, maxFill, State.IS_WASHING and "WASHING" or "DIGGING"))
+                            else
+                                fallbackCounter = fallbackCounter + 1
+                                if fallbackCounter > 15 then
+                                    State.IS_WASHING = not State.IS_WASHING
+                                    fallbackCounter = 0
+                                end
+                            end
+
+                            if State.IS_WASHING then
+                                local target = State.WATER_POS
+                                if (root.Position - target.Position).Magnitude > 8 then
+                                    SmartTP(target)
+                                    task.wait(0.2)
+                                end
+                                
+                                if not isPanning then
+                                    isPanning = true
+                                    task.spawn(function()
+                                        pcall(function() 
+                                            if panRemote:IsA("RemoteFunction") then panRemote:InvokeServer() else panRemote:FireServer() end
+                                        end)
+                                        isPanning = false
+                                    end)
+                                end
+
+                                if State.TURBO_SHAKE then
+                                    for i = 1, State.SHAKE_AMT do
+                                        task.spawn(function()
+                                            pcall(function() 
+                                                if shakeRemote:IsA("RemoteEvent") then shakeRemote:FireServer() else shakeRemote:InvokeServer() end
+                                            end)
+                                        end)
+                                    end
+                                end
+                            else
+                                local target = State.DIRT_POS
+                                if (root.Position - target.Position).Magnitude > 8 then
+                                    SmartTP(target)
+                                    task.wait(0.2)
+                                end
+                                
+                                if not isCollecting then
+                                    isCollecting = true
+                                    task.spawn(function()
+                                        pcall(function() 
+                                            if collectRemote:IsA("RemoteFunction") then collectRemote:InvokeServer(10, false) else collectRemote:FireServer(10, false) end
+                                        end)
+                                        isCollecting = false
+                                    end)
+                                end
+                            end
+                            dbg.cyclesCompleted = dbg.cyclesCompleted + 1
+                        end
+                    end
+                end
+            end
+        end
+    end)
+
+    local ScreenGui = Instance.new("ScreenGui", CoreGui)
+    ScreenGui.Name = "SamProspectorGui"
+    
+    local Main = Instance.new("Frame", ScreenGui)
+    Main.Size = UDim2.new(0, 230, 0, 245)
+    Main.Position = UDim2.new(0.5, -115, 0.5, -122)
+    Main.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
+    Main.Active = true
+    Main.Draggable = true
+    Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 8)
+
+    local Title = Instance.new("TextLabel", Main)
+    Title.Size = UDim2.new(1, 0, 0, 30)
+    Title.Text = "Sam Prospecting"
+    Title.TextColor3 = Color3.fromRGB(255, 200, 0)
+    Title.BackgroundTransparency = 1
+    Title.Font = Enum.Font.GothamBold
+
+    local function makeBtn(y, txt, clr)
+        local b = Instance.new("TextButton", Main)
+        b.Size = UDim2.new(1, -20, 0, 30)
+        b.Position = UDim2.new(0, 10, 0, y)
+        b.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+        b.Text = txt
+        b.TextColor3 = clr
+        b.Font = Enum.Font.GothamBold
+        b.TextSize = 11
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
+        return b
+    end
+
+    local SetDirtBtn   = makeBtn(40, "SET DIRT POSITION", Color3.fromRGB(200, 150, 100))
+    local SetWaterBtn  = makeBtn(75, "SET WATER POSITION", Color3.fromRGB(100, 180, 255))
+    local AutoMinerBtn = makeBtn(130, "AUTOFARM: OFF", Color3.fromRGB(180, 180, 180))
+
+    debugLabel = Instance.new("TextLabel", Main)
+    debugLabel.Size = UDim2.new(1, -20, 0, 50)
+    debugLabel.Position = UDim2.new(0, 10, 0, 180)
+    debugLabel.BackgroundTransparency = 1
+    debugLabel.TextColor3 = Color3.fromRGB(170, 255, 170)
+    debugLabel.TextSize = 10
+    debugLabel.Font = Enum.Font.Code
+    debugLabel.TextXAlignment = 0
+    debugLabel.TextYAlignment = 0
+
+    SetDirtBtn.MouseButton1Click:Connect(function()
+        if getRoot() then State.DIRT_POS = getRoot().CFrame SetLog("Dirt Saved") end
+    end)
+    SetWaterBtn.MouseButton1Click:Connect(function()
+        if getRoot() then State.WATER_POS = getRoot().CFrame SetLog("Water Saved") end
+    end)
+    AutoMinerBtn.MouseButton1Click:Connect(function()
+        State.AUTO_MINE = not State.AUTO_MINE
+        AutoMinerBtn.Text = State.AUTO_MINE and "AUTOFARM: ON" or "AUTOFARM: OFF"
+        AutoMinerBtn.TextColor3 = State.AUTO_MINE and Color3.fromRGB(255, 200, 0) or Color3.fromRGB(180, 180, 180)
+    end)
+end
+ExecuteMainScript()
